@@ -1,4 +1,4 @@
-using module '..\ScubaConfig\ScubaConfig.psm1'
+﻿using module '..\ScubaConfig\ScubaConfig.psm1'
 
 function Copy-SCuBABaselineDocument {
     <#
@@ -944,30 +944,62 @@ function Remove-ScubaModuleVersion {
     .PARAMETER Version
         The specific version to remove.
 
+    .PARAMETER RequiredModulesPath
+        If provided, specifies the location of the RequiredVersions.ps1 to validate ModuleName
+        against. This allows a version installed for a prior ScubaGear release to be removed,
+        where the module is named in that release's RequiredVersions.ps1 rather than the
+        installed one. Defaults to the installed release's RequiredVersions.ps1.
+
     .OUTPUTS
         PSCustomObject with Removed (bool) and Warning (string, or $null on success).
+        Removed is $false with no Warning when -WhatIf is used or confirmation is declined,
+        because nothing was removed and there is nothing to report.
 
     .NOTES
-        Exported command. Deletes the specified version immediately. There is no
-        -WhatIf or -Confirm prompt, and ModuleName is not limited to ScubaGear
-        dependencies. Reset-ScubaGearDependencies calls this command only after
-        its own ShouldProcess check.
-        SupportsShouldProcess and a module-name safeguard are deferred to a
-        follow-up issue.
+        Exported command. Deletes the specified version, subject to confirmation.
+        ConfirmImpact is High, so an interactive caller is prompted unless
+        $ConfirmPreference is lowered or -Confirm:$false is passed.
+        ModuleName must be named in RequiredVersions.ps1, so this command cannot be
+        used to remove an unrelated module from the environment.
+        Reset-ScubaGearDependencies calls this command with -Confirm:$false, after
+        its own ShouldProcess check, so the operator is prompted once.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param(
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
         [string]$ModuleName,
 
         [Parameter(Mandatory = $true)]
-        [version]$Version
+        [version]$Version,
+
+        [Parameter(Mandatory = $false)]
+        [ValidateNotNullOrEmpty()]
+        [string]$RequiredModulesPath
     )
+
+    # Guard against removing a module that ScubaGear does not depend on. Checked before
+    # prompting so that an invalid name fails outright rather than asking the operator to
+    # confirm an operation that would be rejected anyway.
+    $ListParams = @{}
+    if ($PSBoundParameters.ContainsKey('RequiredModulesPath')) {
+        $ListParams['RequiredModulesPath'] = $RequiredModulesPath
+    }
+    $ScubaRequiredModules = (Get-ScubaRequiredModuleList @ListParams).ModuleName
+    if ($ModuleName -notin $ScubaRequiredModules) {
+        throw "Failed to verify ScubaGear module name: $ModuleName against 'RequiredVersions.ps1'"
+    }
 
     $outcome = [PSCustomObject]@{
         Removed = $false
         Warning = $null
+    }
+
+    # A single gate covers both the Uninstall-Module path and the file system fallback.
+    # They are two ways of performing one removal, so gating them separately would prompt
+    # the operator twice for the same module version whenever the fallback is reached.
+    if (-not $PSCmdlet.ShouldProcess("${ModuleName} v${Version}", "Uninstall module")) {
+        return $outcome
     }
 
     try {
@@ -3415,7 +3447,7 @@ function Reset-ScubaGearDependencies {
                     $postStatus = Get-ScubaModuleDependencyStatus -ModuleName $module.Name -MinimumVersion $module.MinimumVersion -MaximumVersion $module.MaximumVersion
                     $cleanedVersions = @()
                     foreach ($version in $postStatus.VersionsToRemove) {
-                        $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version
+                        $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version -Confirm:$false
                         if ($removal.Removed) { $cleanedVersions += "v$version" }
                         if ($removal.Warning) { $result.Warnings += $removal.Warning }
                     }
@@ -3442,7 +3474,7 @@ function Reset-ScubaGearDependencies {
                     # existing version stays put until its replacement is on disk.
                     if ($module.RemoveBeforeInstall) {
                         foreach ($version in $module.VersionsToRemove) {
-                            $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version
+                            $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version -Confirm:$false
                             if ($removal.Warning) { $result.Warnings += $removal.Warning }
                         }
                     }
@@ -3452,7 +3484,7 @@ function Reset-ScubaGearDependencies {
                     $postStatus = Get-ScubaModuleDependencyStatus -ModuleName $module.Name -MinimumVersion $module.MinimumVersion -MaximumVersion $module.MaximumVersion
                     $cleanedVersions = @()
                     foreach ($version in $postStatus.VersionsToRemove) {
-                        $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version
+                        $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version -Confirm:$false
                         if ($removal.Removed) { $cleanedVersions += "v$version" }
                         if ($removal.Warning) { $result.Warnings += $removal.Warning }
                     }
@@ -3479,7 +3511,7 @@ function Reset-ScubaGearDependencies {
                 $failedVersions = @()
 
                 foreach ($version in $module.VersionsToRemove) {
-                    $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version
+                    $removal = Remove-ScubaModuleVersion -ModuleName $module.Name -Version $version -Confirm:$false
                     if ($removal.Warning) { $result.Warnings += $removal.Warning }
                     if ($removal.Removed) {
                         $cleanedVersions += "v$version"
